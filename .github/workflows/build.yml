@@ -1,0 +1,103 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { java-version: "17", distribution: "temurin" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.4" }
+      - name: Generate Project & Build
+        run: |
+          mkdir -p app/src/main/java/com/personal/guard app/src/main/res/layout app/src/main/res/xml app/src/main/res/values
+          printf 'android.useAndroidX=true\n' > gradle.properties
+          printf 'pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\ndependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }\nrootProject.name = "PhoneGuard"\ninclude ":app"\n' > settings.gradle
+          printf 'plugins {\n  id "com.android.application" version "8.2.2" apply false\n  id "org.jetbrains.kotlin.android" version "1.9.24" apply false\n}\n' > build.gradle
+          printf 'plugins { id "com.android.application"; id "org.jetbrains.kotlin.android" }\nandroid {\n  namespace "com.personal.guard"\n  compileSdk 34\n  defaultConfig { applicationId "com.personal.guard"; minSdk 26; targetSdk 34; versionCode 1; versionName "1.0" }\n  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }\n  kotlinOptions { jvmTarget = "17" }\n}\ndependencies {\n  implementation "androidx.core:core-ktx:1.12.0"\n  implementation "androidx.appcompat:appcompat:1.6.1"\n  implementation "com.google.android.material:material:1.11.0"\n}\n' > app/build.gradle
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <string name="app_name">Phone Guard</string>\n  <string name="accessibility_desc">Keeps Data and Hotspot ON</string>\n</resources>\n' > app/src/main/res/values/strings.xml
+          NS="http://schemas.""android.com""/apk/res/android"
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<device-admin xmlns:android="%s"><uses-policies /></device-admin>\n' "$NS" > app/src/main/res/xml/device_admin.xml
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<accessibility-service xmlns:android="%s" android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged" android:accessibilityFeedbackType="feedbackGeneric" android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagReportViewIds" android:canRetrieveWindowContent="true" android:notificationTimeout="50" android:description="@string/accessibility_desc" />\n' "$NS" > app/src/main/res/xml/accessibility_config.xml
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="%s">\n  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />\n  <application android:allowBackup="false" android:label="Phone Guard" android:theme="@style/Theme.MaterialComponents.DayNight.DarkActionBar">\n    <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity>\n    <service android:name=".GuardService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_config" /></service>\n    <receiver android:name=".AdminReceiver" android:permission="android.permission.BIND_DEVICE_ADMIN" android:exported="true"><meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" /><intent-filter><action android:name="android.app.action.DEVICE_ADMIN_ENABLED" /></intent-filter></receiver>\n  </application>\n</manifest>\n' "$NS" > app/src/main/AndroidManifest.xml
+          printf '<?xml version="1.0" encoding="utf-8"?>\n<LinearLayout xmlns:android="%s" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="20dp">\n  <TextView android:id="@+id/statusText" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="UNLOCKED" android:textSize="20sp" android:textStyle="bold" android:gravity="center" android:padding="16dp" />\n  <Button android:id="@+id/btnPermAccessibility" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="1. Enable Accessibility" />\n  <Button android:id="@+id/btnPermAdmin" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="2. Enable Anti-Uninstall" />\n  <Button android:id="@+id/btnManualToggle" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="START MANUAL GUARD" />\n  <EditText android:id="@+id/etMinutes" android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="Minutes (e.g. 60)" android:inputType="number" />\n  <Button android:id="@+id/btnStartTimer" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="START STRICT TIMER" />\n</LinearLayout>\n' "$NS" > app/src/main/res/layout/activity_main.xml
+          cat << 'EOF' > app/src/main/java/com/personal/guard/AdminReceiver.kt
+          package com.personal.guard
+          import android.app.admin.DeviceAdminReceiver
+          import android.content.*
+          class AdminReceiver : DeviceAdminReceiver() {
+              override fun onDisableRequested(c: Context, i: Intent): CharSequence = "Guard Active"
+          }
+          EOF
+          cat << 'EOF' > app/src/main/java/com/personal/guard/MainActivity.kt
+          package com.personal.guard
+          import android.app.admin.DevicePolicyManager
+          import android.content.*
+          import android.os.*
+          import android.provider.Settings
+          import android.widget.*
+          import androidx.appcompat.app.AppCompatActivity
+          class MainActivity : AppCompatActivity() {
+              private lateinit var statusText: TextView
+              private lateinit var btnManualToggle: Button
+              private lateinit var btnStartTimer: Button
+              private lateinit var etMinutes: EditText
+              private var timer: CountDownTimer? = null
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+                  statusText = findViewById(R.id.statusText)
+                  btnManualToggle = findViewById(R.id.btnManualToggle)
+                  btnStartTimer = findViewById(R.id.btnStartTimer)
+                  etMinutes = findViewById(R.id.etMinutes)
+                  val prefs = getSharedPreferences("GuardPrefs", Context.MODE_PRIVATE)
+                  findViewById<Button>(R.id.btnPermAccessibility).setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                  findViewById<Button>(R.id.btnPermAdmin).setOnClickListener {
+                      val cn = ComponentName(this, AdminReceiver::class.java)
+                      startActivity(Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, cn))
+                  }
+                  btnManualToggle.setOnClickListener {
+                      if (System.currentTimeMillis() < prefs.getLong("TIMER_END", 0L)) return@setOnClickListener
+                      prefs.edit().putBoolean("IS_LOCKED", !prefs.getBoolean("IS_LOCKED", false)).apply()
+                      updateUI()
+                  }
+                  btnStartTimer.setOnClickListener {
+                      val mins = etMinutes.text.toString().toLongOrNull() ?: 0L
+                      if (mins > 0) {
+                          prefs.edit().putLong("TIMER_END", System.currentTimeMillis() + mins * 60000).putBoolean("IS_LOCKED", false).apply()
+                          updateUI()
+                      }
+                  }
+              }
+              override fun onResume() { super.onResume(); updateUI() }
+              private fun updateUI() {
+                  val prefs = getSharedPreferences("GuardPrefs", Context.MODE_PRIVATE)
+                  val rem = prefs.getLong("TIMER_END", 0L) - System.currentTimeMillis()
+                  timer?.cancel()
+                  if (rem > 0) {
+                      btnManualToggle.isEnabled = false; btnStartTimer.isEnabled = false; etMinutes.isEnabled = false
+                      timer = object : CountDownTimer(rem, 1000) {
+                          override fun onTick(m: Long) { statusText.text = "TIMER: ${m/60000}m ${(m/1000)%60}s" }
+                          override fun onFinish() { updateUI() }
+                      }.start()
+                  } else {
+                      btnManualToggle.isEnabled = true; btnStartTimer.isEnabled = true; etMinutes.isEnabled = true
+                      val locked = prefs.getBoolean("IS_LOCKED", false)
+                      statusText.text = if (locked) "MANUAL GUARD ON" else "UNLOCKED"
+                      btnManualToggle.text = if (locked) "STOP GUARD" else "START MANUAL GUARD"
+                  }
+              }
+          }
+          EOF
+          cat << 'EOF' > app/src/main/java/com/personal/guard/GuardService.kt
+          package com.personal.guard
+          import android.accessibilityservice.AccessibilityService
+          import android.content.Context
+          import android.net.*
+          import android.net.wifi.WifiManager
+          import android.os.*
+          import android.provider.Settings
+          import android.view.accessibility.*
+          class GuardService : AccessibilityService() {
+              private val handler = Handler(Looper.getMainLooper())
+              private var isAutoFixing = false
